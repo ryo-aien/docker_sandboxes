@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# devbox 用 Docker Sandboxes ラッパー(sbx の薄い呼び出し)
+# 対応: macOS(検証済み)/ Linux(同じスクリプト。未検証)
+# 使い方: bin/sandbox help
+set -euo pipefail
+
+ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$ENV_DIR/sbxenv.yaml"
+NAME="$(sed -n 's/^name:[[:space:]]*\([A-Za-z0-9.-]*\).*/\1/p' "$ENV_FILE" | head -n1)"
+MIN_SBX_VERSION="0.51.0"   # これより前の sbx cp に CVE-2026-103916 がある
+DOCKER_SIZE="${DOCKER_SANDBOXES_DOCKER_SIZE:-20g}"   # sandbox 内 Docker の容量(作成時のみ有効)
+
+CLAUDE_FLAGS=(--dangerously-skip-permissions)
+CODEX_FLAGS=(--dangerously-bypass-approvals-and-sandbox)
+
+die() { echo "error: $*" >&2; exit 1; }
+
+command -v sbx >/dev/null 2>&1 || die "sbx が見つかりません。README.md のインストール手順を参照してください"
+[ -n "$NAME" ] || die "$ENV_FILE から name を読めません"
+
+sbx_version() { sbx version 2>/dev/null | sed -n 's/.*v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1; }
+
+# $1 < $2 なら 0 を返す(x.y.z の数値比較)
+version_lt() {
+  local IFS=.
+  # shellcheck disable=SC2206
+  local a=($1) b=($2) i
+  for i in 0 1 2; do
+    if (( ${a[i]:-0} < ${b[i]:-0} )); then return 0; fi
+    if (( ${a[i]:-0} > ${b[i]:-0} )); then return 1; fi
+  done
+  return 1
+}
+
+check_version() {
+  local v; v="$(sbx_version)"
+  if [ -z "$v" ]; then
+    echo "warning: sbx のバージョンを取得できません" >&2
+  elif version_lt "$v" "$MIN_SBX_VERSION"; then
+    echo "warning: sbx v$v は v$MIN_SBX_VERSION 未満です(sbx cp に CVE-2026-103916)。更新してください: brew upgrade --cask sbx" >&2
+  fi
+}
+
+# pipefail 下で grep -q が SIGPIPE を起こさないよう、出力を変数に受けてから調べる
+exists() { local l; l="$(sbx ls -q 2>/dev/null || true)"; grep -qx "$NAME" <<<"$l"; }
+is_running() { local l; l="$(sbx ls 2>/dev/null || true)"; awk -v n="$NAME" '$1==n' <<<"$l" | grep -q running; }
+
+# 既存 sandbox がマウントしているホストのディレクトリ
+current_dir() { local l; l="$(sbx inspect "$NAME" 2>/dev/null || true)"; sed -n 's/^[[:space:]]*Workspace:[[:space:]]*//p' <<<"$l" | head -n1; }
+
+# sbxenv.yaml の workspace: の値(引用符を外したもの)
+config_workspace() {
+  sed -n 's/^workspace:[[:space:]]*//p' "$ENV_FILE" | head -n1 \
+    | sed -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\\(.*\\)'\$/\\1/"
+}
+
+# sbxenv.yaml の workspace: を絶対パスにして検査する
+resolve_dir() {
+  local d raw; raw="$(config_workspace)"
+  [ -n "$raw" ] || die "$ENV_FILE に workspace: がありません"
+  case "$raw" in "~"*) die "sbxenv.yaml の workspace: に ~ は使えません。絶対パスで書いてください: $raw" ;; esac
+  case "$raw" in /*) d="$raw" ;; *) d="$ENV_DIR/$raw" ;; esac
+  [ -d "$d" ] || die "sbxenv.yaml の workspace: のディレクトリがありません: $raw"
+  d="$(cd "$d" && pwd -P)"
+  local env_real; env_real="$(cd "$ENV_DIR" && pwd -P)"
+  case "$env_real/" in
+    "$d"/*) die "$d は設定ディレクトリ($env_real)を含むため、マウントできません(エージェントが設定を書き換えられてしまう)" ;;
+  esac
+  case "$d/" in
+    "$env_real"/*) die "$d は設定ディレクトリの中にあるため、マウントできません" ;;
+  esac
+  [ "$d" != "/" ] && [ "$d" != "$(cd "$HOME" && pwd -P)" ] || die "$d 全体はマウントできません。プロジェクトのディレクトリを指定してください"
+  echo "$d"
+}
+
+# 既存 sandbox のマウント先(実パス)。取れなければ sbx の表示のまま
+current_dir_real() { local c; c="$(current_dir)"; [ -d "$c" ] && (cd "$c" && pwd -P) || echo "$c"; }
+
+# なければ環境ファイルから作成する。適用内容の承認は sbx が対話で尋ねる。
+# あれば、sbxenv.yaml の workspace: と食い違っていないかだけ確認する。
+ensure() {
+  local want; want="$(resolve_dir)"
+  if ! exists; then
+    echo "sandbox '$NAME' がないので作成します(マウント: ${want}、Docker 容量: ${DOCKER_SIZE})" >&2
+    DOCKER_SANDBOXES_DOCKER_SIZE="$DOCKER_SIZE" sbx env create "$ENV_DIR"
+  else
+    local cur; cur="$(current_dir_real)"
+    if [ "$cur" != "$want" ]; then
+      echo "warning: sbxenv.yaml の workspace: と、sandbox が実際にマウントしているディレクトリが違います" >&2
+      echo "  sbxenv.yaml: $want" >&2
+      echo "  現在:        $cur" >&2
+      echo "  このまま現在のディレクトリで起動します。切り替えるには: $(basename "$0") rebuild(会話履歴は消えます)" >&2
+    fi
+  fi
+}
+
+# 起動前に sandbox 内でエージェントを最新に更新する(claude update / codex update)。
+# 失敗しても起動は止めない。SANDBOX_NO_UPDATE=1 で飛ばせる。
+update_agent() {
+  local tool="$1" out ver
+  if [ "${SANDBOX_NO_UPDATE:-0}" = "1" ]; then
+    echo "($tool の更新を飛ばします: SANDBOX_NO_UPDATE=1)" >&2
+    return 0
+  fi
+  echo "$tool を最新に更新しています…" >&2
+  if out="$(sbx exec "$NAME" bash -lc "timeout 120 $tool update" 2>&1)"; then
+    ver="$(sbx exec "$NAME" bash -lc "$tool --version" 2>/dev/null | head -n1 || true)"
+    echo "  → ${ver:-バージョン不明}" >&2
+  else
+    echo "warning: $tool の更新に失敗しました。今のバージョンのまま起動します" >&2
+    tail -n 5 <<<"$out" | sed 's/^/  /' >&2
+  fi
+}
+
+confirm() {
+  local ans
+  read -r -p "$1 [y/N] " ans
+  [[ "$ans" == y || "$ans" == Y || "$ans" == yes ]]
+}
+
+# cp の引数: 先頭が ':' なら sandbox 側のパスとして NAME: を補う
+cp_arg() { if [[ "$1" == :* ]]; then echo "$NAME$1"; else echo "$1"; fi; }
+
+usage() {
+  cat <<EOF
+使い方: $(basename "$0") [サブコマンド] [引数...]
+
+  マウントするディレクトリは sbxenv.yaml の workspace: で設定する(変えたら rebuild)
+
+  claude [引数...]   sandbox がなければ作成し、Claude Code を最新に更新して承認スキップで起動
+  codex  [引数...]   同じ sandbox で Codex を最新に更新して承認スキップで起動
+                     (更新を飛ばすには SANDBOX_NO_UPDATE=1 を付ける)
+  shell              シェルで入る(引数なしの既定)
+  plan               環境ファイルの適用内容を表示
+  port <N>           sandbox のポート N をホストの同じ番号(127.0.0.1)に公開
+  cp <SRC> <DST>     ファイルをコピー。sandbox 側は ':/絶対パス' または '$NAME:/絶対パス'
+  stop               停止
+  rebuild            削除して作り直す(会話履歴・ログイン状態・sandbox 内のデータが消える)
+  doctor             sbx のバージョン、sandbox の状態、ポート、認証の設定状況を表示
+
+sandbox 名: $NAME / 環境ファイル: $ENV_FILE
+EOF
+}
+
+cmd="${1:-shell}"
+[ $# -gt 0 ] && shift
+
+case "$cmd" in
+  claude)
+    check_version; ensure; update_agent claude
+    exec sbx run --name "$NAME" -- claude "${CLAUDE_FLAGS[@]}" "$@" ;;
+  codex)
+    check_version; ensure; update_agent codex
+    exec sbx run --name "$NAME" -- codex "${CODEX_FLAGS[@]}" "$@" ;;
+  shell)
+    check_version; ensure
+    exec sbx run --name "$NAME" ;;
+  plan)
+    check_version
+    resolve_dir >/dev/null
+    exec sbx env plan "$ENV_DIR" ;;
+  port)
+    [ $# -eq 1 ] && [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 )) || die "使い方: sandbox port <1-65535>"
+    check_version; exists || die "sandbox '$NAME' がありません。先に 'sandbox shell' などで作成してください"
+    exec sbx port publish "$NAME" "$1:$1" ;;
+  cp)
+    [ $# -eq 2 ] || die "使い方: sandbox cp <SRC> <DST>(sandbox 側は :/abs/path)"
+    check_version; exists || die "sandbox '$NAME' がありません"
+    exec sbx cp "$(cp_arg "$1")" "$(cp_arg "$2")" ;;
+  stop)
+    exists || { echo "sandbox '$NAME' はありません"; exit 0; }
+    exec sbx stop "$NAME" ;;
+  rebuild)
+    check_version
+    want="$(resolve_dir)"
+    if exists; then
+      cur="$(current_dir_real)"
+      echo "sandbox '$NAME' を削除して作り直します。"
+      echo "  マウント:   ${cur:-?} → $want(sbxenv.yaml の workspace:)"
+      echo "  消えるもの: Claude Code / Codex の会話履歴とログイン状態(sandbox 内の ~/.claude, ~/.codex)、"
+      echo "             sandbox 内 Docker のイメージとコンテナ、マウント外に置いたファイル"
+      echo "  残るもの:   マウントしていたディレクトリのファイル、ホストの secret"
+      confirm "続けますか?" || { echo "中止しました"; exit 1; }
+      sbx env rm --force "$ENV_DIR"
+    fi
+    ensure ;;
+  doctor)
+    v="$(sbx_version)"
+    echo "== sbx"
+    echo "version: ${v:-不明}(必須: v$MIN_SBX_VERSION 以上)"
+    check_version
+    echo
+    echo "== sandbox: $NAME"
+    if exists; then
+      sbx ls 2>/dev/null | awk -v n="$NAME" 'NR==1 || $1==n'
+      echo
+      echo "マウント(現在):      $(current_dir)"
+      echo "マウント(sbxenv.yaml): $(resolve_dir 2>&1 || true)"
+      echo
+      echo "== ports"
+      sbx port ls "$NAME" 2>/dev/null || true
+    else
+      echo "未作成('sandbox shell' などで作成されます)"
+    fi
+    echo
+    echo "== host secrets(値は表示しない)"
+    sbx secret ls 2>/dev/null || true
+    echo
+    echo "== host settings"
+    for k in ssh.agentForwardingEnabled telemetry.disabled diagnostics.autoUpload; do
+      printf '%-28s %s\n' "$k" "$(sbx settings get "$k" 2>/dev/null || echo '?')"
+    done
+    echo
+    echo "== agent login(sandbox が起動中のときだけ確認)"
+    if exists && is_running; then
+      printf 'claude: '; sbx exec "$NAME" claude auth status --text 2>&1 | head -n3 || true
+      printf 'codex:  '; sbx exec "$NAME" codex login status 2>&1 | head -n1 || true
+    else
+      echo "sandbox が停止中のため未確認('sandbox shell' で起動後に再実行)"
+    fi ;;
+  help|-h|--help)
+    usage ;;
+  *)
+    usage >&2; exit 2 ;;
+esac

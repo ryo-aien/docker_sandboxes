@@ -1,0 +1,51 @@
+# devbox 用 Docker Sandboxes 環境ファイル(sbx v0.57.0 で検証済み。VERIFICATION.md 参照)
+#
+# - ワークスペースの外に置き、エージェントから書き換えられないようにしている。
+#   (sbx は環境ファイルを既定で読み取り専用として扱う。writableEnvFiles は付けない)
+# - この環境ファイルは「作成」にだけ使う(bin/sandbox が `sbx env create` を呼ぶ)。
+#   既存 sandbox への接続は `sbx run --name devbox` で行う。
+#   sbx v0.57.0 では、shell + mixin 構成の既存 sandbox に `sbx env run` すると
+#   "resolve kits: ... pass the workload and the kit together" で失敗するため。
+# - sandbox 内 Docker の容量(20g)は環境ファイルで指定できないため、
+#   bin/sandbox が作成時に DOCKER_SANDBOXES_DOCKER_SIZE=20g を渡す。
+# - 変更を反映するには `bin/sandbox rebuild`(作り直し)が必要。
+
+schemaVersion: "1"
+name: devbox
+
+# 土台の workload。エージェントは入っていない(bash, git, Docker+compose, Python, uv)。
+# `sbx/shell:1.1.0` のような OCI 参照を書くと mixin との合成に失敗するため、
+# built-in 名で指定する。実体は作成時点の docker.io/sbx/shell:latest(検証時 1.1.0)。
+agent: shell
+
+# ─── マウントするホストのディレクトリ ─────────────────────────────
+# ここを書き換えると、sandbox にマウントするディレクトリを変えられる。
+#   - 読み書きでマウントされ(direct モード)、sandbox 内でもホストと同じパスになる
+#   - 絶対パス、またはこのファイルのディレクトリからの相対パスで書く(~ は使えない)
+#   - スペースや日本語を含むパスは "..." で囲む
+#     例: workspace: "/Users/admin/Desktop/develop/other-project"
+#   - マウント先は作成時に決まる。書き換えたら `bin/sandbox rebuild` で作り直す
+#   - sandbox/ を含むディレクトリ(その親など)、ホームディレクトリ全体、/ は
+#     bin/sandbox が拒否する(エージェントが設定を書き換えられてしまうため)
+
+#workspace: ../workspace
+workspace:  "/Users/ryo/Desktop/デスクトップ - MacBook Pro/develop/codex-api-server"
+# ─────────────────────────────────────────────────────────────
+
+# エージェントは mixin で載せる。latest は別のバージョンに動くので、mixin のタグは固定している。
+# Claude Code / Codex 本体は、bin/sandbox claude / codex が起動のたびに sandbox 内で
+# 最新に更新する(claude update / codex update)。ここのタグは「作成直後の初期バージョン」。
+kits:
+  - sbx/claude-mixin:2.1.353
+  - sbx/codex-mixin:0.177.4
+
+sandboxOptions:
+  cpus: 4
+  memory: 8g
+
+# 作成時にホストの 127.0.0.1 の同じ番号に公開する。停止後の再起動でも再公開される。
+ports:
+  - sandbox: 8000
+    host: 8000
+  - sandbox: 3000
+    host: 3000

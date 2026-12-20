@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# ホストの初期設定(冪等)。ホスト全体の sbx に効くので、変更内容を表示して確認してから適用する。
+#   - SSH エージェント転送: 無効
+#   - テレメトリ: 無効
+#   - 診断バンドルの自動送信: 無効("no")
+#   - ネットワークポリシー: Balanced(未初期化のときだけ init。既存ポリシーは変更しない)
+#   - 上の設定のうち daemon 再起動が必要なものを変えたときは sbx daemon restart
+#     (再起動すると起動中の sandbox が止まる場合がある)
+# 使い方: bin/setup-host        # 差分を表示して確認
+#         bin/setup-host --yes  # 確認なしで適用
+set -euo pipefail
+
+YES=0
+[ "${1:-}" = "--yes" ] && YES=1
+
+command -v sbx >/dev/null 2>&1 || { echo "error: sbx が見つかりません" >&2; exit 1; }
+
+# key / 目標値 / daemon 再起動が必要か
+SETTINGS=(
+  "ssh.agentForwardingEnabled false yes"
+  "telemetry.disabled true yes"
+  "diagnostics.autoUpload no no"
+)
+
+changes=()
+restart=0
+for row in "${SETTINGS[@]}"; do
+  read -r key want needs_restart <<<"$row"
+  cur="$(sbx settings get "$key" 2>/dev/null || true)"
+  if [ "$cur" != "$want" ]; then
+    changes+=("sbx settings set $key $want")
+    [ "$needs_restart" = yes ] && restart=1
+  fi
+done
+
+# ポリシーは未初期化のときだけ設定する
+diag="$(sbx diagnose 2>/dev/null || true)"   # pipefail + grep -q の SIGPIPE を避けるため変数に受ける
+if ! grep -q "Global network policy — initialized" <<<"$diag"; then
+  changes+=("sbx policy init balanced")
+fi
+
+[ "$restart" -eq 1 ] && changes+=("sbx daemon restart")
+
+if [ "${#changes[@]}" -eq 0 ]; then
+  echo "変更はありません(設定済み)"
+  exit 0
+fi
+
+echo "次のコマンドを実行します(ホスト全体の sbx に効きます):"
+printf '  %s\n' "${changes[@]}"
+if [ "$YES" -ne 1 ]; then
+  read -r -p "実行しますか? [y/N] " ans
+  [[ "$ans" == y || "$ans" == Y || "$ans" == yes ]] || { echo "中止しました"; exit 1; }
+fi
+
+for c in "${changes[@]}"; do
+  echo "+ $c"
+  # shellcheck disable=SC2086
+  $c
+done
+echo "完了"

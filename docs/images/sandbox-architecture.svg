@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1800" viewBox="0 0 1200 900" lang="ja" role="img" aria-labelledby="title desc">
+  <title id="title">Docker Sandboxes の構成とデータの流れ</title>
+  <desc id="desc">ホストの bin/sandbox が sbx を使って microVM を作成し、エージェントを起動する。workspace のみを読み書きで共有し、開発サーバーのポートをホストに公開する。</desc>
+  <style>
+    text { font: 21px "Hiragino Sans","Noto Sans CJK JP",sans-serif; fill:#172f49 }
+    .heading { font-size:27px; font-weight:bold; fill:white }
+    .sub { font-size:19px; fill:#425a71 }
+    .code { font: bold 21px Menlo,Consolas,monospace }
+    .label { font-size:21px; font-weight:bold }
+    .mid { text-anchor:middle; font-weight:bold; font-size:19px }
+    .blue {fill:#1b54ae} .green {fill:#006d5c} .purple {fill:#7141af}
+    .card {fill:white; stroke:#c4d2e1; stroke-width:1.5}
+  </style>
+  <rect width="1200" height="900" fill="white"/>
+  <rect x="14" y="14" width="478" height="872" rx="16" fill="#eef3fa"/>
+  <rect x="708" y="14" width="478" height="872" rx="16" fill="#e9f5f2"/>
+  <rect x="14" y="14" width="478" height="65" rx="12" fill="#193858"/>
+  <rect x="708" y="14" width="478" height="65" rx="12" fill="#075a52"/>
+  <text x="36" y="57" class="heading">ホスト  /  開発用 PC</text>
+  <text x="730" y="57" class="heading">microVM  /  devbox</text>
+
+  <!-- Creation and runtime -->
+  <rect x="30" y="96" width="446" height="297" rx="10" class="card"/>
+  <text x="49" y="130" class="code blue">sandbox/</text>
+  <text x="452" y="130" class="sub" text-anchor="end">共有範囲の外</text>
+  <text x="49" y="168" class="code">sbxenv.yaml</text>
+  <text x="49" y="201" class="sub">workspace・kits・リソース・ポート</text>
+  <path d="M49 220H457" stroke="#cad7e6"/>
+  <text x="49" y="256" class="code">bin/sandbox claude（例）</text>
+  <text x="49" y="290" class="sub">ラッパーが sbx CLI を呼び出す</text>
+  <text x="49" y="329" class="code blue">sbx env create</text>
+  <text x="49" y="366" class="code blue">sbx run --name devbox</text>
+
+  <rect x="724" y="96" width="446" height="297" rx="10" class="card"/>
+  <text x="744" y="130" class="code green">sbx/shell</text>
+  <text x="1149" y="130" text-anchor="end" class="sub">4 CPU  /  8 GB RAM</text>
+  <text x="744" y="167">Bash・Git・Python・uv</text>
+  <text x="744" y="200">Docker（20 GB）・Compose</text>
+  <path d="M744 220H1150" stroke="#cad7e6"/>
+  <text x="744" y="255" class="label">mixin で両方を導入</text>
+  <text x="744" y="293" class="code green">Claude Code</text>
+  <text x="932" y="293" class="sub">または</text>
+  <text x="1027" y="293" class="code green">Codex</text>
+  <text x="744" y="331">選択した方を更新し、承認なしで起動</text>
+  <text x="744" y="366" class="sub">同じ VM で一方ずつ使用</text>
+
+  <g class="blue">
+    <path d="M479 168H701M479 315H701" fill="none" stroke="#1b54ae" stroke-width="4"/>
+    <path d="M691 158l17 10-17 10zM691 305l17 10-17 10z"/>
+  </g>
+  <text x="600" y="147" class="mid blue">① 初回作成</text>
+  <text x="600" y="200" class="mid blue">env create</text>
+  <text x="600" y="294" class="mid blue">② 起動・接続</text>
+  <text x="600" y="348" class="mid blue">run --name</text>
+
+  <!-- Direct mount -->
+  <rect x="30" y="415" width="446" height="136" rx="10" class="card"/>
+  <text x="49" y="450" class="label green">workspace で指定したフォルダ</text>
+  <text x="49" y="489" class="code">codex-api-server/</text>
+  <text x="49" y="525" class="sub">VM を再作成しても残る</text>
+  <rect x="724" y="415" width="446" height="136" rx="10" class="card"/>
+  <text x="744" y="450" class="label green">作業ディレクトリ</text>
+  <text x="744" y="489">ホストと同じ絶対パスで編集・テスト</text>
+  <text x="744" y="525" class="sub">変更・削除はホストにも反映</text>
+  <text x="600" y="465" class="mid green">direct マウント</text>
+  <path d="M491 483H700" stroke="#006d5c" stroke-width="4"/>
+  <path d="M493 473l-17 10 17 10zM691 473l17 10-17 10z" class="green"/>
+  <text x="600" y="517" class="mid green">読み書き可能</text>
+
+  <!-- Port publishing -->
+  <rect x="30" y="573" width="446" height="125" rx="10" class="card"/>
+  <text x="49" y="609" class="label purple">ブラウザ</text>
+  <text x="49" y="647" class="code">127.0.0.1:8000</text>
+  <text x="49" y="680" class="code">127.0.0.1:3000</text>
+  <rect x="724" y="573" width="446" height="125" rx="10" class="card"/>
+  <text x="744" y="609" class="label purple">開発サーバーの待受アドレス</text>
+  <text x="744" y="647" class="code">0.0.0.0:8000</text>
+  <text x="744" y="680" class="code">0.0.0.0:3000</text>
+  <text x="600" y="609" class="mid purple">ポート転送</text>
+  <path d="M478 639H700M478 672H700" stroke="#7141af" stroke-width="4"/>
+  <path d="M691 629l17 10-17 10zM691 662l17 10-17 10z" class="purple"/>
+
+  <!-- Persistence -->
+  <rect x="30" y="720" width="446" height="150" rx="10" class="card"/>
+  <text x="49" y="755" class="label">ホスト側の sbx 設定</text>
+  <text x="49" y="790" class="sub">bin/setup-host で SSH agent 転送を停止</text>
+  <text x="49" y="822" class="sub">通信設定がなければ Balanced を適用</text>
+  <text x="49" y="854" class="sub">sbx secret で API キーなどを管理</text>
+  <rect x="724" y="720" width="446" height="150" rx="10" class="card"/>
+  <text x="744" y="755" class="label">VM 内のデータ（共有範囲外）</text>
+  <text x="744" y="790" class="sub">会話履歴・ログイン状態</text>
+  <text x="744" y="822" class="sub">Docker イメージ・コンテナ</text>
+  <text x="744" y="854" font-weight="bold" style="fill:#a43816">stop で保持、rebuild で削除</text>
+</svg>
