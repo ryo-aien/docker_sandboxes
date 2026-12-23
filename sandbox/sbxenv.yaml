@@ -28,8 +28,7 @@ agent: shell
 #   - sandbox/ を含むディレクトリ(その親など)、ホームディレクトリ全体、/ は
 #     bin/sandbox が拒否する(エージェントが設定を書き換えられてしまうため)
 
-#workspace: ../workspace
-workspace:  "/Users/ryo/Desktop/デスクトップ - MacBook Pro/develop/codex-api-server"
+workspace: ../workspace
 # ─────────────────────────────────────────────────────────────
 
 # エージェントは mixin で載せる。latest は別のバージョンに動くので、mixin のタグは固定している。
