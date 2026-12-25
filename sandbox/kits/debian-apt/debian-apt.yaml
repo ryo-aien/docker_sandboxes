@@ -1,0 +1,12 @@
+# syntax=docker/sandbox-kit:3
+# Debian 系コンテナの apt-get が使う配布元への HTTP 通信を、この sandbox にだけ許可する。
+# (Balanced ポリシーの **.debian.org は 443 番のみで、80 番は拒否されるため)
+schemaVersion: "3"
+kind: mixin
+displayName: Debian apt (HTTP)
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - deb.debian.org:80

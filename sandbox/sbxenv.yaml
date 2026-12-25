@@ -37,6 +37,8 @@ workspace: ../workspace
 kits:
   - sbx/claude-mixin:2.1.353
   - sbx/codex-mixin:0.177.4
+  # Debian 系コンテナの apt-get 用に deb.debian.org:80 を許可する(この sandbox のみ)
+  - ./kits/debian-apt
 
 sandboxOptions:
   cpus: 4
